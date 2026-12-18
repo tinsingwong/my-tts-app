@@ -5,3 +5,6 @@ moviepy
 pillow
 google-genai
 pillow
+rapidocr-onnxruntime
+opencv-python-headless
+numpy
