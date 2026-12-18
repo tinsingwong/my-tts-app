@@ -3,12 +3,9 @@ import azure.cognitiveservices.speech as speechsdk
 from rapidocr_onnxruntime import RapidOCR
 from opencc import OpenCC
 import wordninja
-from PIL import Image
-try:
-    from moviepy.editor import ImageClip, AudioFileClip
-except ModuleNotFoundError:
-    from moviepy import ImageClip, AudioFileClip
+from PIL import Image, ImageChops
 import numpy as np
+import subprocess
 import re
 import os
 import html
@@ -19,7 +16,7 @@ from datetime import datetime
 
 st.set_page_config(page_title="每日靈修自動化", layout="centered", page_icon="⚡")
 st.title("⚡ 每日靈修一鍵自動化")
-st.caption("離線 OCR 辨識 → 繁體轉換 + 英文補空格 → 輸出 .txt / MP3 (+10%) / 雙尺寸 MP4")
+st.caption("自動去浮水印重複 + 英文精準補空格 + 自動裁白邊 + 影音同步合成")
 
 # ==========================================
 # 1. 自動判斷本機 Windows 或雲端環境
@@ -64,33 +61,57 @@ def extract_text_from_image(img_path: str) -> list[str]:
     return [line[1].strip() for line in result if line[1].strip()]
 
 def clean_filename(name: str) -> str:
-    # 移除檔名非法字元與句點
     return re.sub(r'[\\/:*?"<>|.]', '', name).strip()
 
-def restore_english_spaces(text: str) -> str:
-    """修復 OCR 吃掉英文單字空格的問題"""
-    def fix_long_token(match):
-        word = match.group(0)
-        # 如果連續超過 12 個英文字母黏在一起，用 wordninja 自動拆詞
-        if len(word) >= 12 or word in ("DailyDevotion", "AGreatGift"):
-            return " ".join(wordninja.split(word))
-        return word
+def deduplicate_lines(lines: list[str]) -> list[str]:
+    """去除因右上角浮水印導致的重複行（如 每日靈修小品、Daily Devotion）"""
+    seen = set()
+    unique = []
+    for line in lines:
+        norm = re.sub(r'\s+', '', line).lower()
+        # 針對常見重複標題做去重，其餘空行或正常段落保留
+        if norm in seen and (
+            "每日靈修" in norm or "dailydevotion" in norm or len(norm) <= 20
+        ):
+            continue
+        seen.add(norm)
+        unique.append(line)
+    return unique
 
-    # 保護常見專有名詞不被亂拆
-    text = re.sub(r'[A-Za-z]+', fix_long_token, text)
-    # 標點符號後補一個空格（若後面緊接字母）
-    text = re.sub(r'([,.;:!?])([A-Za-z])', r'\1 \2', text)
-    # 多餘空格壓縮為單一空格
+def restore_english_spaces(text: str) -> str:
+    """全面修復英文單字黏在一起的問題（含 CamelCase 與短詞）"""
+    # 先切開大小寫邊界，例如 ReceiveGod -> Receive God, EveryDay -> Every Day, ownSon -> own Son
+    text = re.sub(r'([a-z])([A-Z])', r'\1 \2', text)
+    text = re.sub(r'([A-Z])([A-Z][a-z])', r'\1 \2', text)
+    # 數字與英文字母之間補空格（例如 Romans8 -> Romans 8）
+    text = re.sub(r'([A-Za-z])(\d)', r'\1 \2', text)
+    text = re.sub(r'(\d)([A-Za-z])', r'\1 \2', text)
+    # 連字號與括號周圍整理
+    text = re.sub(r'\s*([—–-])\s*', r' \1 ', text)
+    text = re.sub(r'([,.;:!?])([A-Za-z0-9])', r'\1 \2', text)
+    text = re.sub(r'([A-Za-z0-9])([\(（])', r'\1 \2', text)
+
+    # 針對每個連續英文字母進行智慧斷詞（解決 usall, howwill, henotalso 等短黏字）
+    COMMON_KEEP = {"NIV", "KJV", "ESV", "Romans", "God", "Jesus", "Christ", "Lord", "Amen", "Short", "Story", "Scriptures"}
+    def smart_split(m):
+        w = m.group(0)
+        if w in COMMON_KEEP or len(w) <= 3:
+            return w
+        parts = wordninja.split(w)
+        # 如果拆出來超過 1 個詞且原本不是標準單字，就採用拆開的結果
+        if len(parts) > 1:
+            return " ".join(parts)
+        return w
+
+    text = re.sub(r'[A-Za-z]+', smart_split, text)
     text = re.sub(r'\s+', ' ', text).strip()
     return text
 
 def extract_title_no_numbers(lines: list[str], is_english: bool = False) -> str:
-    """抓取標題並徹底去除開頭或內含的數字（例如 768大禮物 -> 大禮物）"""
     raw_title = ""
     for line in lines[:5]:
-        # 只要該行開頭是數字（無論後面有無空格）
         m = re.match(r'^[\d\s]+(.+)$', line)
-        if m and not re.search(r'\d{4}', line):  # 避開第一行的年份日期
+        if m and not re.search(r'\d{4}', line):
             raw_title = m.group(1)
             break
     if not raw_title and len(lines) > 1:
@@ -98,19 +119,14 @@ def extract_title_no_numbers(lines: list[str], is_english: bool = False) -> str:
 
     raw_title = clean_filename(raw_title)
     if is_english:
-        # 英文標題修復黏在一起的字，例如 AGreatGift -> A Great Gift
-        raw_title = re.sub(r'([a-z])([A-Z])', r'\1 \2', raw_title)
-        raw_title = re.sub(r'([A-Z])([A-Z][a-z])', r'\1 \2', raw_title)
         raw_title = restore_english_spaces(raw_title)
     else:
         raw_title = cc.convert(raw_title)
-    # 確保名稱最後絕對沒有數字
     raw_title = re.sub(r'\d+', '', raw_title).strip()
     return raw_title or "Devotional"
 
 def format_chinese_lines(lines: list[str]) -> tuple[str, str]:
-    """回傳 (完整繁體朗讀文字, 截到小故事之前的 .txt 預覽文字)"""
-    full_lines = [cc.convert(l) for l in lines]
+    full_lines = deduplicate_lines([cc.convert(l) for l in lines])
     text = "\n".join(full_lines)
 
     # 日期 18. 12. 2026 -> 2026年12月18日
@@ -131,7 +147,7 @@ def format_chinese_lines(lines: list[str]) -> tuple[str, str]:
     return text, "\n".join(before_story).strip()
 
 def format_english_lines(lines: list[str]) -> tuple[str, str]:
-    """回傳 (修復空格後的完整英文, 截到 Short Story 之前的 .txt 內容)"""
+    lines = deduplicate_lines(lines)
     cleaned_lines = []
     in_scripture = False
     scripture_first_line_done = False
@@ -145,7 +161,6 @@ def format_english_lines(lines: list[str]) -> tuple[str, str]:
             cleaned_lines.append(fixed)
             continue
 
-        # 若在 Scriptures: 之後的第一行，忽略開頭誤判的節數小數字或引號符號（如 2He / "32 He）
         if in_scripture and not scripture_first_line_done:
             fixed = re.sub(r'^["“”\'\s\d\W]+(?=[A-Za-z])', '', fixed)
             scripture_first_line_done = True
@@ -154,7 +169,6 @@ def format_english_lines(lines: list[str]) -> tuple[str, str]:
 
     full_text = "\n".join(cleaned_lines)
 
-    # 擷取 Short Story 之前的內容存 .txt
     before_story = []
     for line in cleaned_lines:
         if re.search(r'Short\s*Story', line, re.I):
@@ -163,8 +177,23 @@ def format_english_lines(lines: list[str]) -> tuple[str, str]:
     return full_text, "\n".join(before_story).strip()
 
 # ==========================================
-# 4. 語音與影片生成
+# 4. 自動裁白邊 + 影音完全同步合成 (FFmpeg)
 # ==========================================
+def auto_crop_white_border(img: Image.Image) -> Image.Image:
+    """自動裁切圖片四周多餘的純白邊框，讓英文圖片與中文圖片一樣滿版大張"""
+    bg = Image.new(img.mode, img.size, (255, 255, 255))
+    diff = ImageChops.difference(img, bg)
+    diff = ImageChops.add(diff, diff, 2.0, -20)
+    bbox = diff.getbbox()
+    if bbox:
+        # 稍微保留一點點邊距（10px）比較美觀
+        left = max(0, bbox[0] - 10)
+        top = max(0, bbox[1] - 10)
+        right = min(img.width, bbox[2] + 10)
+        bottom = min(img.height, bbox[3] + 10)
+        return img.crop((left, top, right, bottom))
+    return img
+
 def tts_to_mp3(text: str, voice: str, out_path: str, rate: str = "+10%"):
     speech_config = speechsdk.SpeechConfig(subscription=AZURE_SPEECH_KEY, region=AZURE_SPEECH_REGION)
     speech_config.set_speech_synthesis_output_format(
@@ -187,23 +216,32 @@ def tts_to_mp3(text: str, voice: str, out_path: str, rate: str = "+10%"):
         raise RuntimeError(f"語音生成失敗 ({voice}): {result.cancellation_details.error_details}")
 
 def make_mp4(img_path: str, mp3_path: str, out_mp4_path: str, target_w: int, target_h: int):
+    # 先自動裁切白邊，再等比例放大至畫布最大尺寸並置中
     img = Image.open(img_path).convert("RGB")
+    img = auto_crop_white_border(img)
     img.thumbnail((target_w, target_h), Image.Resampling.LANCZOS)
     canvas = Image.new("RGB", (target_w, target_h), (255, 255, 255))
     paste_x = (target_w - img.width) // 2
     paste_y = (target_h - img.height) // 2
     canvas.paste(img, (paste_x, paste_y))
 
-    audio = AudioFileClip(mp3_path)
-    clip = ImageClip(np.array(canvas))
-    if hasattr(clip, "with_duration"):
-        video = clip.with_duration(audio.duration).with_audio(audio)
-    else:
-        video = clip.set_duration(audio.duration).set_audio(audio)
+    tmp_canvas_path = out_mp4_path + "_frame.png"
+    canvas.save(tmp_canvas_path, "PNG")
 
-    video.write_videofile(out_mp4_path, fps=1, codec="libx264", audio_codec="aac", logger=None)
-    audio.close()
-    video.close()
+    # 直接用 FFmpeg 合成，加入 -tune stillimage 與 -movflags +faststart，徹底解決畫面延遲 2-3 秒
+    cmd = [
+        "ffmpeg", "-y",
+        "-loop", "1", "-framerate", "2", "-i", tmp_canvas_path,
+        "-i", mp3_path,
+        "-c:v", "libx264", "-tune", "stillimage", "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-b:a", "128k",
+        "-shortest",
+        "-movflags", "+faststart",
+        out_mp4_path
+    ]
+    subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if os.path.exists(tmp_canvas_path):
+        os.remove(tmp_canvas_path)
 
 # ==========================================
 # 5. Streamlit 介面
@@ -241,12 +279,12 @@ if "zh_text" in st.session_state or "en_text" in st.session_state:
     if "zh_text" in st.session_state:
         st.subheader("中文內容預覽與微調")
         zh_title = st.text_input("中文標題（不含日期與數字）：", key="zh_title")
-        zh_text = st.text_area("中文朗讀內文（已轉繁體）：", key="zh_text", height=200)
+        zh_text = st.text_area("中文朗讀內文（已去重複並轉繁體）：", key="zh_text", height=200)
         zh_txt_export = st.text_area("將儲存為 .txt 的內容（小故事之前）：", key="zh_txt_export", height=120)
     if "en_text" in st.session_state:
         st.subheader("英文內容預覽與微調")
         en_title = st.text_input("英文標題（不含日期與數字）：", key="en_title")
-        en_text = st.text_area("英文朗讀內文（已補空格並移除經文開頭小字）：", key="en_text", height=200)
+        en_text = st.text_area("英文朗讀內文（已去重複、補空格並移除經文開頭小字）：", key="en_text", height=200)
         en_txt_export = st.text_area("將儲存為 .txt 的內容（Short Story 之前）：", key="en_txt_export", height=120)
 
     if st.button("🚀 第二步：自動存圖 + .txt + 3 個 MP3 + 所有 MP4", type="primary"):
@@ -320,7 +358,7 @@ if "zh_text" in st.session_state or "en_text" in st.session_state:
                         for arcname, filepath in generated_files:
                             if os.path.exists(filepath):
                                 zf.write(filepath, arcname=arcname)
-                    st.success("雲端處理完成！請點擊下方按鈕一次下載所有檔案（已按你的資料夾結構分類好）：")
+                    st.success("雲端處理完成！請點擊下方按鈕一次下載所有檔案：")
                     st.download_button(
                         label="📦 打包下載今日靈修全部檔案 (.zip)",
                         data=zip_buf.getvalue(),
