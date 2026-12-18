@@ -325,7 +325,7 @@ def main_voice_assistant():
 pages = [
     st.Page(main_voice_assistant, title="AI語言全能助手", icon="🎙️", default=True),
     st.Page("pages/1_🎬_圖片音訊轉MP4.py", title="圖片音訊合成 MP4", icon="🎬"),
-    st.Page("pages/2_⚡_每日靈修自動化.py", title="每日靈修自動化", icon="⚡"),
+    st.Page("pages/3_⚡_每日靈修自動化.py", title="每日靈修自動化", icon="⚡"),
 ]
 
 pg = st.navigation(pages)
