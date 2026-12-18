@@ -8,3 +8,5 @@ pillow
 rapidocr-onnxruntime
 opencv-python-headless
 numpy
+opencc-python-reimplemented
+wordninja
