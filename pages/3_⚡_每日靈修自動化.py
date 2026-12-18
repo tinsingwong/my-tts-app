@@ -2,7 +2,10 @@ import streamlit as st
 import azure.cognitiveservices.speech as speechsdk
 from rapidocr_onnxruntime import RapidOCR
 from PIL import Image
-from moviepy.editor import ImageClip, AudioFileClip
+try:
+    from moviepy.editor import ImageClip, AudioFileClip
+except ModuleNotFoundError:
+    from moviepy import ImageClip, AudioFileClip
 import numpy as np
 import re
 import os
