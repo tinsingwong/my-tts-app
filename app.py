@@ -7,10 +7,10 @@ import html
 import os
 import tempfile
 
-# ----------------- 請填入你的微軟官方金鑰與地區 -----------------
-AZURE_SPEECH_KEY = "2uqI9DDZVaNXRzfZwxdPJGkt6mxy3WaIRvqzNVTenetusXE7yVj2JQQJ99CJACREanaXJ3w3AAAYACOGWWTe"
-AZURE_SPEECH_REGION = "canadaeast"  
-# -----------------------------------------------------------
+import streamlit as st
+
+speech_key = st.secrets["AZURE_SPEECH_KEY"]
+service_region = st.secrets["AZURE_SPEECH_REGION"]
 
 st.set_page_config(page_title="AI語言全能助手", layout="centered", page_icon="🎙️")
 
