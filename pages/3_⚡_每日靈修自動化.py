@@ -208,12 +208,10 @@ def tts_to_mp3(text: str, voice: str, out_path: str, rate: str = "+10%"):
     else:
         raise RuntimeError(f"語音生成失敗 ({voice}): {result.cancellation_details.error_details}")
 
-def make_mp4(img_path: str, mp3_path: str, out_mp4_path: str, target_w: int, target_h: int):
-    # 1. 讀取並自動裁掉多餘白邊
+def make_mp4(img_path: str, mp3_path: str, out_mp4_path: str, target_w: int, target_h: int, volume: float = 2.0):
     img = Image.open(img_path).convert("RGB")
     img = auto_crop_white_border(img)
 
-    # 2. 不管原圖大或小，都等比例縮放至「填滿畫布」（解決英文圖片太小）
     usable_w = int(target_w * 0.96)
     usable_h = int(target_h * 0.96)
     scale = min(usable_w / img.width, usable_h / img.height)
@@ -230,7 +228,6 @@ def make_mp4(img_path: str, mp3_path: str, out_mp4_path: str, target_w: int, tar
     tmp_canvas_path = out_mp4_path + "_frame.png"
     canvas.save(tmp_canvas_path, "PNG")
 
-    # 3. 強制 25fps 標準幀率、每秒關鍵幀 (-g 25) 與第 0 秒影音強制對齊
     cmd = [
         "ffmpeg", "-y",
         "-fflags", "+genpts",
@@ -240,7 +237,7 @@ def make_mp4(img_path: str, mp3_path: str, out_mp4_path: str, target_w: int, tar
         "-g", "25", "-keyint_min", "25",
         "-pix_fmt", "yuv420p",
         "-c:a", "aac", "-b:a", "128k",
-        "-af", "aresample=async=1:first_pts=0",
+        "-af", f"aresample=async=1:first_pts=0,volume={volume}",
         "-shortest",
         "-movflags", "+faststart",
         out_mp4_path
@@ -252,8 +249,21 @@ def make_mp4(img_path: str, mp3_path: str, out_mp4_path: str, target_w: int, tar
 # ==========================================
 # 5. Streamlit 介面
 # ==========================================
-date_str = datetime.now().strftime("%b %d, %Y")
-custom_date = st.text_input("檔案日期前綴：", value=date_str)
+col_opt1, col_opt2 = st.columns([1, 1])
+with col_opt1:
+    selected_date = st.date_input("選擇檔案日期（可先選明天）：", value=datetime.now().date())
+    custom_date = selected_date.strftime("%b %d, %Y")
+    st.caption(f"檔名前綴：`{custom_date}`")
+with col_opt2:
+    video_volume = st.slider(
+        "影片音量倍數：",
+        min_value=1.0,
+        max_value=4.0,
+        value=2.0,
+        step=0.2,
+        help="1.0 為原音量，2.0 約放大一倍 (+6dB)"
+    )
+
 
 col_up1, col_up2 = st.columns(2)
 with col_up1:
@@ -313,8 +323,8 @@ if "zh_text" in st.session_state or "en_text" in st.session_state:
                     tts_to_mp3(zh_text, "zh-HK-HiuGaaiNeural", mp3_yue, "+10%")
                     v16_yue = os.path.join(DIR_VIDEO_16_9, f"{base_zh}（粵語）.mp4")
                     v9_yue = os.path.join(DIR_VIDEO_9_16, f"{base_zh}（粵語）.mp4")
-                    make_mp4(zh_img_out, mp3_yue, v16_yue, 1920, 1080)
-                    make_mp4(zh_img_out, mp3_yue, v9_yue, 1080, 1920)
+                    make_mp4(zh_img_out, mp3_yue, v16_yue, 1920, 1080, video_volume)
+                    make_mp4(zh_img_out, mp3_yue, v9_yue, 1080, 1920, video_volume)
                     generated_files.extend([
                         (f"MP3/{base_zh}（粵語）.mp3", mp3_yue),
                         (f"Video/{base_zh}（粵語）.mp4", v16_yue),
@@ -325,8 +335,8 @@ if "zh_text" in st.session_state or "en_text" in st.session_state:
                     tts_to_mp3(zh_text, "zh-CN-XiaoxiaoNeural", mp3_man, "+10%")
                     v16_man = os.path.join(DIR_VIDEO_16_9, f"{base_zh}（國語）.mp4")
                     v9_man = os.path.join(DIR_VIDEO_9_16, f"{base_zh}（國語）.mp4")
-                    make_mp4(zh_img_out, mp3_man, v16_man, 1920, 1080)
-                    make_mp4(zh_img_out, mp3_man, v9_man, 1080, 1920)
+                    make_mp4(zh_img_out, mp3_man, v16_man, 1920, 1080, video_volume)
+                    make_mp4(zh_img_out, mp3_man, v9_man, 1080, 1920, video_volume)
                     generated_files.extend([
                         (f"MP3/{base_zh}（國語）.mp3", mp3_man),
                         (f"Video/{base_zh}（國語）.mp4", v16_man),
@@ -348,8 +358,8 @@ if "zh_text" in st.session_state or "en_text" in st.session_state:
                     tts_to_mp3(en_text, "en-US-JennyNeural", mp3_en, "+10%")
                     v16_en = os.path.join(DIR_VIDEO_16_9, f"{base_en}.mp4")
                     v9_en = os.path.join(DIR_VIDEO_9_16, f"{base_en}.mp4")
-                    make_mp4(en_img_out, mp3_en, v16_en, 1920, 1080)
-                    make_mp4(en_img_out, mp3_en, v9_en, 1080, 1920)
+                    make_mp4(en_img_out, mp3_en, v16_en, 1920, 1080, video_volume)
+                    make_mp4(en_img_out, mp3_en, v9_en, 1080, 1920, video_volume)
                     generated_files.extend([
                         (f"MP3/{base_en}.mp3", mp3_en),
                         (f"Video/{base_en}.mp4", v16_en),
